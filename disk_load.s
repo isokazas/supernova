@@ -2,7 +2,8 @@
 [bits 16]
 load_kernel:
     mov bx, KERNEL_OFFSET
-    mov dh, 100
+    ; Keep the load below 0x7C00 so it cannot overwrite the boot sector.
+    mov dh, 50
     mov dl, [BOOT_DRIVE]
     call disk_load
     ret
