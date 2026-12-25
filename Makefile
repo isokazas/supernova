@@ -12,6 +12,7 @@ boot.bin: boot.s disk_load.s gdt.s 32bit_switch.s print_string.s
 
 kernel.bin: entry.o kernel.o graphics.o desktop.o input.o terminal_gui.o irq_stubs.o pic.o irq_handlers.o idt.o paging.o heap.o kernel.ld
 	ld -m elf_i386 -T kernel.ld --oformat binary entry.o kernel.o graphics.o desktop.o input.o terminal_gui.o irq_stubs.o pic.o irq_handlers.o idt.o paging.o heap.o -o kernel.bin
+	@test "$$(wc -c < kernel.bin)" -le 51200 || { echo "kernel.bin exceeds the 100-sector bootloader limit"; exit 1; }
 
 entry.o: entry.s
 	nasm -f elf32 entry.s -o entry.o

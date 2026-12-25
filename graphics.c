@@ -2,7 +2,8 @@
 #include "ports.h"
 
 static uint8_t backbuffer[GFX_FRAME_BYTES];
-static volatile uint8_t *const vga = (volatile uint8_t *)VGA_GRAPHICS_BASE;
+static volatile uint8_t *framebuffer;
+static uint16_t framebuffer_pitch;
 
 /* Seven-row, five-pixel glyphs for A-Z and 0-9. Lowercase is uppercased. */
 static const uint8_t glyphs[36][7] = {
@@ -21,14 +22,41 @@ static const uint8_t glyphs[36][7] = {
     {14,17,17,15,1,1,14}
 };
 
-void gfx_init(void) { gfx_clear(COLOR_BLACK); gfx_present(); }
+int gfx_init(void) {
+    const volatile video_boot_info_t *video =
+        (const volatile video_boot_info_t *)VIDEO_BOOT_INFO_ADDRESS;
+    if (!video->valid || video->width != VBE_WIDTH ||
+        video->height != VBE_HEIGHT || video->bits_per_pixel != 8 ||
+        video->pitch < VBE_WIDTH || video->framebuffer == 0) {
+        return 0;
+    }
+
+    framebuffer = (volatile uint8_t *)(uintptr_t)video->framebuffer;
+    framebuffer_pitch = video->pitch;
+    gfx_clear(COLOR_BLACK);
+    gfx_present();
+    return 1;
+}
 
 void gfx_present(void) {
     unsigned int timeout = 100000;
     while (timeout-- && (port_byte_in(0x3DA) & 0x08)) { }
     timeout = 100000;
     while (timeout-- && !(port_byte_in(0x3DA) & 0x08)) { }
-    for (int i = 0; i < GFX_FRAME_BYTES; ++i) vga[i] = backbuffer[i];
+    for (uint32_t y = 0; y < GFX_HEIGHT; ++y) {
+        for (uint32_t x = 0; x < GFX_WIDTH; ++x) {
+            uint8_t color = backbuffer[y * GFX_WIDTH + x];
+            uint32_t physical_y = y * GFX_SCALE;
+            uint32_t physical_x = x * GFX_SCALE;
+            volatile uint8_t *top =
+                framebuffer + physical_y * framebuffer_pitch + physical_x;
+            volatile uint8_t *bottom = top + framebuffer_pitch;
+            top[0] = color;
+            top[1] = color;
+            bottom[0] = color;
+            bottom[1] = color;
+        }
+    }
 }
 
 void gfx_clear(uint8_t color) {

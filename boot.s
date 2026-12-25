@@ -2,6 +2,8 @@
 [bits 16]
 
 KERNEL_OFFSET equ 0x10000
+VBE_MODE_INFO equ 0x0500
+VIDEO_BOOT_INFO equ 0x0600
 
     ; BIOS does not guarantee these segment registers or the stack.
     cli
@@ -17,8 +19,7 @@ KERNEL_OFFSET equ 0x10000
     mov si, MSG_BOOTING
     call print_string
 
-    ; Start with a simple VGA graphics mode: 320x200 8-bit indexed color.
-    call set_vga_13h
+    call set_vbe_640x400
 
     call load_kernel
     call switch_to_pm
@@ -32,9 +33,60 @@ KERNEL_OFFSET equ 0x10000
 ; 32bit_switch.s leaves NASM in [bits 32]. This routine runs before
 ; protected mode, so explicitly assemble it as 16-bit real-mode code.
 [bits 16]
-set_vga_13h:
-    mov ax, 0x0013
+set_vbe_640x400:
+    mov byte [VIDEO_BOOT_INFO + 12], 0
+
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ax, 0x4F01
+    mov cx, 0x0100
+    mov di, VBE_MODE_INFO
     int 0x10
+    cmp ax, 0x004F
+    jne .done
+
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ax, [VBE_MODE_INFO]
+    and ax, 0x0091
+    cmp ax, 0x0091
+    jne .done
+    cmp word [VBE_MODE_INFO + 18], 640
+    jne .done
+    cmp word [VBE_MODE_INFO + 20], 400
+    jne .done
+    cmp byte [VBE_MODE_INFO + 25], 8
+    jne .done
+    cmp byte [VBE_MODE_INFO + 27], 4
+    jne .done
+    cmp word [VBE_MODE_INFO + 16], 640
+    jb .done
+
+    mov ax, 0x4F02
+    mov bx, 0x4100
+    int 0x10
+    cmp ax, 0x004F
+    jne .done
+
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ax, [VBE_MODE_INFO + 16]
+    mov [VIDEO_BOOT_INFO], ax
+    mov ax, [VBE_MODE_INFO + 18]
+    mov [VIDEO_BOOT_INFO + 2], ax
+    mov ax, [VBE_MODE_INFO + 20]
+    mov [VIDEO_BOOT_INFO + 4], ax
+    mov word [VIDEO_BOOT_INFO + 6], 8
+    mov eax, [VBE_MODE_INFO + 40]
+    mov [VIDEO_BOOT_INFO + 8], eax
+    mov byte [VIDEO_BOOT_INFO + 12], 1
+.done:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
     ret
 
 [bits 32]
@@ -45,7 +97,7 @@ BEGIN_PM:
     jmp $
 
 BOOT_DRIVE    db 0
-MSG_BOOTING   db "Booting to SupernovaOS...", 0xd, 0xa, 0
+MSG_BOOTING   db "Booting Nitro...", 0xd, 0xa, 0
 
  times 510-($-$$) db 0
 dw 0xaa55
