@@ -3,6 +3,8 @@
 #include "input.h"
 #include "terminal_gui.h"
 #include "ports.h"
+#include "heap.h"
+#include "memory.h"
 
 #define WINDOW_COUNT 4
 #define TASKBAR_H 16
@@ -28,11 +30,21 @@ static void open_app(int app){windows[app].visible=1;front(app);start_open=0;if(
 static unsigned char rtc(uint8_t r){port_byte_out(0x70,(uint8_t)(r|0x80));return port_byte_in(0x71);}
 static unsigned char bcd(unsigned char x){return (unsigned char)((x&15)+(x>>4)*10);}
 
+static void draw_memory_stat(window_t*w,int y,const char*label,unsigned int value,const char*unit){
+    char text[32],digits[10];int length=0,used=0;
+    while(*label&&length<(int)sizeof(text)-1)text[length++]=*label++;
+    do{digits[used++]=(char)('0'+value%10);value/=10;}while(value&&used<(int)sizeof(digits));
+    while(used&&length<(int)sizeof(text)-1)text[length++]=digits[--used];
+    while(*unit&&length<(int)sizeof(text)-1)text[length++]=*unit++;
+    text[length]='\0';
+    gfx_draw_string(w->x+12,y,text,COLOR_WHITE,COLOR_BLACK);
+}
+
 static void draw_cursor(void){for(int r=0;r<10;++r)for(int c=0;c<=r/2;++c)gfx_put_pixel(cursor_x+c,cursor_y+r,(r==9||c==0||c==r/2)?COLOR_BLACK:COLOR_WHITE);}
 static void draw_clock(window_t*w){unsigned char sb=rtc(0x0B),h=rtc(4),m=rtc(2),s=rtc(0);int pm=(h&0x80)!=0;h&=0x7f;if(!(sb&4)){h=bcd(h);m=bcd(m);s=bcd(s);}if(!(sb&2)){h=(unsigned char)(h%12);if(pm)h+=12;}last_clock_second=s;char t[9]={(char)('0'+h/10),(char)('0'+h%10),':',(char)('0'+m/10),(char)('0'+m%10),':',(char)('0'+s/10),(char)('0'+s%10),0};gfx_draw_string(w->x+70,w->y+42,t,COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+42,w->y+63,"QEMU CMOS CLOCK",COLOR_LIGHT_CYAN,COLOR_BLACK);}
 static void draw_window(int a){window_t*w=&windows[a];if(!w->visible)return;gfx_draw_rect(w->x,w->y,w->w,w->h,a==focused?COLOR_YELLOW:COLOR_WHITE,COLOR_DARK_GRAY);gfx_fill_rect(w->x+1,w->y+1,w->w-2,14,w->color);gfx_draw_string(w->x+6,w->y+4,w->title,COLOR_WHITE,w->color);gfx_fill_rect(w->x+w->w-12,w->y+3,8,9,COLOR_RED);gfx_draw_string(w->x+w->w-11,w->y+4,"X",COLOR_WHITE,COLOR_RED);gfx_fill_rect(w->x+3,w->y+18,w->w-6,w->h-21,COLOR_BLACK);
     if(a==APP_FILES){gfx_draw_string(w->x+12,w->y+27,"IN MEMORY FILE DEMO",COLOR_YELLOW,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+45,"DESKTOP",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+60,"TERMINAL",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+75,"README TXT",COLOR_WHITE,COLOR_BLACK);}
-    else if(a==APP_INFO){gfx_draw_string(w->x+12,w->y+30,"NITRO OS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+45,"VBE 640 X 400",COLOR_LIGHT_CYAN,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+60,"TAB: FOCUS WINDOWS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+75,"ARROWS: MOVE POINTER",COLOR_WHITE,COLOR_BLACK);}
+    else if(a==APP_INFO){gfx_draw_string(w->x+12,w->y+30,"NITRO OS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+45,"VBE 640 X 400",COLOR_LIGHT_CYAN,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+60,"TAB: FOCUS WINDOWS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+75,"ARROWS: MOVE POINTER",COLOR_WHITE,COLOR_BLACK);draw_memory_stat(w,w->y+90,"RAM FREE: ",(unsigned int)(page_count_free()/256)," MB");draw_memory_stat(w,w->y+105,"HEAP FREE: ",(unsigned int)(heap_free_bytes()/1024)," KB");}
     else if(a==APP_CLOCK)draw_clock(w);else terminal_gui_draw(w->x+6,w->y+20,48,17);
 }
 static void draw_menu(void){if(!start_open)return;gfx_draw_rect(4,92,102,88,COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,99,"OPEN APP",COLOR_YELLOW,COLOR_DARK_GRAY);gfx_draw_string(12,114,"FILES",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,128,"TERMINAL",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,142,"INFO",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,156,"CLOCK",COLOR_WHITE,COLOR_DARK_GRAY);}

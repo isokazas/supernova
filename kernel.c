@@ -1,5 +1,28 @@
 #include "desktop.h"
 #include "graphics.h"
+#include "heap.h"
+#include "memory.h"
+
+extern uint8_t __kernel_start;
+extern uint8_t __kernel_end;
+
+static int memory_init(void) {
+    const e820_map_t *map = (const e820_map_t *)E820_MAP_ADDRESS;
+    const volatile video_boot_info_t *video =
+        (const volatile video_boot_info_t *)VIDEO_BOOT_INFO_ADDRESS;
+    uint64_t framebuffer_size = 0;
+    if (video->valid) {
+        framebuffer_size = (uint64_t)video->pitch * video->height;
+    }
+    if (!page_allocator_init(map,
+                             (uintptr_t)&__kernel_start,
+                             (uintptr_t)&__kernel_end,
+                             video->framebuffer,
+                             framebuffer_size)) {
+        return 0;
+    }
+    return heap_init();
+}
 
 static void show_video_fallback(void) {
     static const char message[] = "VBE 640x400 unavailable";
@@ -12,6 +35,12 @@ static void show_video_fallback(void) {
 void kernel_main(void) {
     if (!gfx_init()) {
         show_video_fallback();
+        for (;;) __asm__ volatile ("hlt");
+    }
+    if (!memory_init()) {
+        gfx_clear(COLOR_BLACK);
+        gfx_draw_string(12, 12, "MEMORY INIT FAILED", COLOR_WHITE, COLOR_BLACK);
+        gfx_present();
         for (;;) __asm__ volatile ("hlt");
     }
     desktop_init();

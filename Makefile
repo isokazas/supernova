@@ -16,11 +16,11 @@ kernel.bin: entry.o kernel.o graphics.o desktop.o input.o terminal_gui.o irq_stu
 
 entry.o: entry.s
 	nasm -f elf32 entry.s -o entry.o
-kernel.o: kernel.c desktop.h graphics.h
+kernel.o: kernel.c desktop.h graphics.h memory.h heap.h boot_info.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c kernel.c -o kernel.o
-graphics.o: graphics.c graphics.h ports.h
+graphics.o: graphics.c graphics.h ports.h boot_info.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c graphics.c -o graphics.o
-desktop.o: desktop.c desktop.h graphics.h input.h terminal_gui.h ports.h
+desktop.o: desktop.c desktop.h graphics.h input.h terminal_gui.h ports.h memory.h heap.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c desktop.c -o desktop.o
 input.o: input.c input.h keyboard.h ports.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c input.c -o input.o
@@ -34,10 +34,16 @@ irq_handlers.o: irq_handlers.c ports.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c irq_handlers.c -o irq_handlers.o
 idt.o: idt.c
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c idt.c -o idt.o
-paging.o: paging.c
+paging.o: paging.c memory.h boot_info.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c paging.c -o paging.o
-heap.o: heap.c
+heap.o: heap.c heap.h memory.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c heap.c -o heap.o
 clean:
 	rm -f *.bin *.o *.img
-.PHONY: all run clean
+
+test-memory:
+	gcc -std=c11 -Wall -Wextra -Werror -fno-builtin -I. tests/memory_allocator_test.c paging.c -o /tmp/nitro-memory-test
+	/tmp/nitro-memory-test
+	gcc -std=c11 -Wall -Wextra -Werror -fno-builtin -I. tests/heap_test.c heap.c -o /tmp/nitro-heap-test
+	/tmp/nitro-heap-test
+.PHONY: all run clean test-memory
