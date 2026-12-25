@@ -5,8 +5,20 @@
 
 #define GFX_WIDTH 320
 #define GFX_HEIGHT 200
-#define VGA_GRAPHICS_BASE 0xA0000
+#define GFX_SCALE 2
+#define VBE_WIDTH (GFX_WIDTH * GFX_SCALE)
+#define VBE_HEIGHT (GFX_HEIGHT * GFX_SCALE)
 #define GFX_FRAME_BYTES (GFX_WIDTH * GFX_HEIGHT)
+#define VIDEO_BOOT_INFO_ADDRESS 0x0600
+
+typedef struct {
+    uint16_t pitch;
+    uint16_t width;
+    uint16_t height;
+    uint16_t bits_per_pixel;
+    uint32_t framebuffer;
+    uint8_t valid;
+} video_boot_info_t;
 
 #define COLOR_BLACK 0x00
 #define COLOR_BLUE 0x01
@@ -25,7 +37,7 @@
 #define COLOR_YELLOW 0x0E
 #define COLOR_WHITE 0x0F
 
-void gfx_init(void);
+int gfx_init(void);
 void gfx_present(void);
 void gfx_clear(uint8_t color);
 void gfx_put_pixel(int x, int y, uint8_t color);
