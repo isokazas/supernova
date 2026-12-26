@@ -25,8 +25,7 @@ static int memory_init(void) {
     return heap_init();
 }
 
-static void show_video_fallback(void) {
-    static const char message[] = "VBE 640x400 unavailable";
+static void show_boot_error(const char *message) {
     volatile uint16_t *text = (volatile uint16_t *)0xB8000;
     for (uint32_t i = 0; message[i]; ++i) {
         text[i] = (uint16_t)(message[i] | (0x0F << 8));
@@ -34,14 +33,12 @@ static void show_video_fallback(void) {
 }
 
 void kernel_main(void) {
-    if (!gfx_init()) {
-        show_video_fallback();
+    if (!memory_init()) {
+        show_boot_error("MEMORY INIT FAILED");
         for (;;) __asm__ volatile ("hlt");
     }
-    if (!memory_init()) {
-        gfx_clear(COLOR_BLACK);
-        gfx_draw_string(12, 12, "MEMORY INIT FAILED", COLOR_WHITE, COLOR_BLACK);
-        gfx_present();
+    if (!gfx_init()) {
+        show_boot_error("VBE GRAPHICS UNAVAILABLE");
         for (;;) __asm__ volatile ("hlt");
     }
     if (nitrofs_init() != NITROFS_OK) {

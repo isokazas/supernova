@@ -21,7 +21,7 @@ entry.o: entry.s
 	nasm -f elf32 entry.s -o entry.o
 kernel.o: kernel.c desktop.h graphics.h memory.h heap.h boot_info.h nitrofs.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c kernel.c -o kernel.o
-graphics.o: graphics.c graphics.h ports.h boot_info.h
+graphics.o: graphics.c graphics.h ports.h boot_info.h memory.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c graphics.c -o graphics.o
 desktop.o: desktop.c desktop.h graphics.h input.h terminal_gui.h ports.h memory.h heap.h nitrofs.h
 	gcc -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin -c desktop.c -o desktop.o

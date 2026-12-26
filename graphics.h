@@ -4,12 +4,6 @@
 #include <stdint.h>
 #include "boot_info.h"
 
-#define GFX_WIDTH 320
-#define GFX_HEIGHT 200
-#define GFX_SCALE 2
-#define VBE_WIDTH (GFX_WIDTH * GFX_SCALE)
-#define VBE_HEIGHT (GFX_HEIGHT * GFX_SCALE)
-#define GFX_FRAME_BYTES (GFX_WIDTH * GFX_HEIGHT)
 #define COLOR_BLACK 0x00
 #define COLOR_BLUE 0x01
 #define COLOR_GREEN 0x02
@@ -28,6 +22,9 @@
 #define COLOR_WHITE 0x0F
 
 int gfx_init(void);
+int gfx_width(void);
+int gfx_height(void);
+int gfx_pixel_scale(void);
 void gfx_present(void);
 void gfx_clear(uint8_t color);
 void gfx_put_pixel(int x, int y, uint8_t color);
