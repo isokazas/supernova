@@ -1,0 +1,4 @@
+*.o
+boot.bin
+kernel.bin
+supernova.img

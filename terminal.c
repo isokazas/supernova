@@ -1,5 +1,8 @@
 #include <stdint.h>
 #include <stddef.h>
+#include "heap.h"
+#include "memory.h"
+#include "nitrofs.h"
 
 /* The graphical terminal overrides these before including this file. */
 #ifndef VGA_WIDTH
@@ -15,22 +18,13 @@
 #define VGA_COLOR 0x0F
 #endif
 
-#define MAX_FILES 32
 #define MAX_NAME_LEN 32
 #define MAX_CONTENT 256
 #define HISTORY_SIZE 16
 #define LINE_MAX 128
 #define MAX_ARGS 8
 
-typedef struct {
-    char name[MAX_NAME_LEN];
-    char content[MAX_CONTENT];
-    int used;
-    int is_dir;
-} fake_file_t;
-
 static size_t term_row, term_col;
-static fake_file_t fs_table[MAX_FILES];
 static char current_dir[MAX_NAME_LEN];
 static char history[HISTORY_SIZE][LINE_MAX];
 static int history_count, history_next;
@@ -96,21 +90,6 @@ static void term_clear(void) {
         vga[i] = (uint16_t)(' ' | (VGA_COLOR << 8));
     term_row = term_col = 0;
 }
-static fake_file_t *fs_find(const char *name) {
-    for (int i = 0; i < MAX_FILES; ++i)
-        if (fs_table[i].used && k_strcmp(fs_table[i].name, name) == 0) return &fs_table[i];
-    return NULL;
-}
-static fake_file_t *fs_create(const char *name, int is_dir) {
-    if (fs_find(name)) return NULL;
-    for (int i = 0; i < MAX_FILES; ++i) if (!fs_table[i].used) {
-        fs_table[i].used = 1; fs_table[i].is_dir = is_dir;
-        fs_table[i].content[0] = '\0'; k_strcpy(fs_table[i].name, name, MAX_NAME_LEN);
-        return &fs_table[i];
-    }
-    return NULL;
-}
-static int fs_delete(const char *name) { fake_file_t *f = fs_find(name); if (!f) return -1; f->used = 0; return 0; }
 static void print_current_path(void) {
     term_print("A://");
     if (current_dir[0]) { term_print(current_dir); term_putc('/'); }
@@ -123,7 +102,7 @@ static void history_add(const char *line) {
 
 static void cmd_help(int argc, char **argv) {
     (void)argc; (void)argv;
-    term_print("help clr say dir show mkfile rmfile mkfolder rmfolder\n");
+    term_print("help clr say dir show mkfile rmfile\n");
     term_print("goto whereami me tasks sysinfo meminfo now past calc ver reboot halt\n");
 }
 static void cmd_say(int argc, char **argv) {
@@ -131,57 +110,79 @@ static void cmd_say(int argc, char **argv) {
     term_putc('\n');
 }
 static void cmd_dir(int argc, char **argv) {
-    (void)argc; (void)argv; int found = 0;
-    for (int i = 0; i < MAX_FILES; ++i) if (fs_table[i].used) {
-        term_print(fs_table[i].is_dir ? "[dir]  " : "[file] "); term_print(fs_table[i].name); term_putc('\n'); found = 1;
+    (void)argc; (void)argv;
+    size_t count = nitrofs_file_count();
+    if (!count) { term_print("(empty)\n"); return; }
+    for (size_t i = 0; i < count; ++i) {
+        char name[NITROFS_NAME_MAX + 1];
+        uint32_t size;
+        int result = nitrofs_get_file(i, name, sizeof(name), &size);
+        if (result != NITROFS_OK) {
+            term_print("dir: "); term_print(nitrofs_result_string(result)); term_putc('\n');
+            return;
+        }
+        char size_text[16];
+        k_itoa((int)size, size_text, 10);
+        term_print("[file] "); term_print(name); term_print(" (");
+        term_print(size_text); term_print(" bytes)\n");
     }
-    if (!found) term_print("(empty)\n");
 }
 static void cmd_mkfile(int argc, char **argv) {
     if (argc < 2) { term_print("usage: mkfile <filename> [content...]\n"); return; }
-    fake_file_t *f = fs_create(argv[1], 0);
-    if (!f) { term_print("mkfile: exists already or table full\n"); return; }
+    char content[MAX_CONTENT];
     size_t n = 0;
     for (int i = 2; i < argc && n + 1 < MAX_CONTENT; ++i) {
-        if (i > 2 && n + 1 < MAX_CONTENT) f->content[n++] = ' ';
-        for (size_t j = 0; argv[i][j] && n + 1 < MAX_CONTENT; ++j) f->content[n++] = argv[i][j];
+        if (i > 2 && n + 1 < MAX_CONTENT) content[n++] = ' ';
+        for (size_t j = 0; argv[i][j] && n + 1 < MAX_CONTENT; ++j)
+            content[n++] = argv[i][j];
     }
-    f->content[n] = '\0'; term_print("created: "); term_print(f->name); term_putc('\n');
+    content[n] = '\0';
+    int result = nitrofs_create(argv[1], content, (uint32_t)n);
+    if (result != NITROFS_OK) {
+        term_print("mkfile: "); term_print(nitrofs_result_string(result)); term_putc('\n');
+        return;
+    }
+    term_print("created: "); term_print(argv[1]); term_putc('\n');
 }
 static void cmd_show(int argc, char **argv) {
     if (argc < 2) { term_print("usage: show <filename>\n"); return; }
-    fake_file_t *f = fs_find(argv[1]);
-    if (!f) term_print("show: no such file\n");
-    else if (f->is_dir) term_print("show: is a folder\n");
-    else { term_print(f->content); term_putc('\n'); }
+    char *content = (char *)malloc(NITROFS_MAX_FILE_SIZE + 1);
+    if (!content) { term_print("show: out of memory\n"); return; }
+    uint32_t size;
+    int result = nitrofs_read(argv[1], content, NITROFS_MAX_FILE_SIZE, &size);
+    if (result != NITROFS_OK) {
+        term_print("show: "); term_print(nitrofs_result_string(result)); term_putc('\n');
+        free(content);
+        return;
+    }
+    content[size] = '\0';
+    term_print(content); term_putc('\n');
+    free(content);
 }
 static void cmd_rmfile(int argc, char **argv) {
     if (argc < 2) { term_print("usage: rmfile <filename>\n"); return; }
-    if (!fs_delete(argv[1])) { term_print("removed: "); term_print(argv[1]); term_putc('\n'); }
-    else term_print("rmfile: no such file\n");
+    int result = nitrofs_delete(argv[1]);
+    if (result != NITROFS_OK) {
+        term_print("rmfile: "); term_print(nitrofs_result_string(result)); term_putc('\n');
+        return;
+    }
+    term_print("removed: "); term_print(argv[1]); term_putc('\n');
 }
 static void cmd_mkfolder(int argc, char **argv) {
     if (argc < 2) { term_print("usage: mkfolder <name>\n"); return; }
-    if (fs_create(argv[1], 1)) { term_print("folder created: "); term_print(argv[1]); term_putc('\n'); }
-    else term_print("mkfolder: exists already or table full\n");
+    (void)argv;
+    term_print("mkfolder: NitroFS currently stores files in one directory\n");
 }
 static void cmd_rmfolder(int argc, char **argv) {
     if (argc < 2) { term_print("usage: rmfolder <name>\n"); return; }
-    fake_file_t *f = fs_find(argv[1]);
-    if (!f || !f->is_dir) { term_print("rmfolder: no such folder\n"); return; }
-    fs_delete(argv[1]); term_print("folder removed: "); term_print(argv[1]); term_putc('\n');
+    (void)argv;
+    term_print("rmfolder: NitroFS currently stores files in one directory\n");
 }
 static void cmd_goto(int argc, char **argv) {
     if (argc < 2) { print_current_path(); term_putc('\n'); return; }
     if (!k_strcmp(argv[1], "/") || !k_strcmp(argv[1], "~")) { current_dir[0] = '\0'; print_current_path(); term_putc('\n'); return; }
-    if (!k_strcmp(argv[1], "..")) {
-        if (!current_dir[0]) { term_print("goto: already at root\n"); return; }
-        int i = (int)k_strlen(current_dir) - 1; while (i > 0 && current_dir[i] != '/') --i; current_dir[i] = '\0';
-        print_current_path(); term_putc('\n'); return;
-    }
-    fake_file_t *f = fs_find(argv[1]);
-    if (!f || !f->is_dir) { term_print("goto: no such folder\n"); return; }
-    k_strcpy(current_dir, argv[1], sizeof(current_dir)); print_current_path(); term_putc('\n');
+    if (!k_strcmp(argv[1], "..")) { term_print("goto: already at root\n"); return; }
+    term_print("goto: NitroFS currently stores files in one directory\n");
 }
 static void cmd_tasks(int argc, char **argv) {
     (void)argc; (void)argv; term_print("PID  STATE      NAME\n0    running    kernel_main\n1    running    terminal\n");
@@ -230,16 +231,28 @@ static void terminal_process_line(const char *line) {
 #undef CMD
     if (!k_strcmp(argv[0], "clr")) { term_clear(); return; }
     if (!k_strcmp(argv[0], "me")) { term_print("root\n"); return; }
-    if (!k_strcmp(argv[0], "sysinfo")) { term_print("NovaShell Custom OS | x86\n"); return; }
-    if (!k_strcmp(argv[0], "meminfo")) { term_print("fake-fs slots: "); int n = 0; for (int i=0;i<MAX_FILES;++i) n += !!fs_table[i].used; char b[16]; k_itoa(n,b,10); term_print(b); term_print(" / 32\n"); return; }
-    if (!k_strcmp(argv[0], "ver")) { term_print("NovaShell v0.1 graphical terminal\n"); return; }
+    if (!k_strcmp(argv[0], "sysinfo")) { term_print("Nitro 32-bit OS | x86\n"); return; }
+    if (!k_strcmp(argv[0], "meminfo")) {
+        char value[16];
+        term_print("free RAM: ");
+        k_itoa((int)(page_count_free() / 256), value, 10);
+        term_print(value); term_print(" MiB\nfree heap: ");
+        k_itoa((int)(heap_free_bytes() / 1024), value, 10);
+        term_print(value); term_print(" KiB\nfiles: ");
+        k_itoa((int)nitrofs_file_count(), value, 10);
+        term_print(value); term_print(" / ");
+        k_itoa(NITROFS_MAX_FILES, value, 10);
+        term_print(value); term_putc('\n');
+        return;
+    }
+    if (!k_strcmp(argv[0], "ver")) { term_print("Nitro graphical terminal\n"); return; }
     if (!k_strcmp(argv[0], "halt")) { term_print("System halted.\n"); __asm__ volatile ("cli"); for (;;) __asm__ volatile ("hlt"); }
     if (!k_strcmp(argv[0], "reboot")) { term_print("Rebooting...\n"); while (inb(0x64) & 2) { } outb(0x64, 0xFE); for (;;) __asm__ volatile ("hlt"); }
     term_print(argv[0]); term_print(": command not found (try 'help')\n");
 }
 static void terminal_print_prompt(void) { print_current_path(); term_print(" > "); }
 void terminal_init(void) {
-    k_memset(fs_table, 0, sizeof(fs_table)); k_memset(history, 0, sizeof(history));
+    k_memset(history, 0, sizeof(history));
     history_count = history_next = 0; current_dir[0] = '\0'; term_clear();
-    term_print("NovaShell ready. Type 'help' for commands.\n");
+    term_print("Nitro terminal ready. Type 'help' for commands.\n");
 }

@@ -2,6 +2,7 @@
 #include "graphics.h"
 #include "heap.h"
 #include "memory.h"
+#include "nitrofs.h"
 
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
@@ -40,6 +41,13 @@ void kernel_main(void) {
     if (!memory_init()) {
         gfx_clear(COLOR_BLACK);
         gfx_draw_string(12, 12, "MEMORY INIT FAILED", COLOR_WHITE, COLOR_BLACK);
+        gfx_present();
+        for (;;) __asm__ volatile ("hlt");
+    }
+    if (nitrofs_init() != NITROFS_OK) {
+        gfx_clear(COLOR_BLACK);
+        gfx_draw_string(12, 12, "NITROFS INIT FAILED", COLOR_WHITE, COLOR_BLACK);
+        gfx_draw_string(12, 28, "DISK ERROR OR UNKNOWN FORMAT", COLOR_WHITE, COLOR_BLACK);
         gfx_present();
         for (;;) __asm__ volatile ("hlt");
     }
