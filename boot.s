@@ -4,6 +4,10 @@
 KERNEL_OFFSET equ 0x10000
 VBE_MODE_INFO equ 0x0500
 VIDEO_BOOT_INFO equ 0x0600
+E820_MAP_INFO equ 0x0700
+E820_MAP_ENTRIES equ 0x0708
+E820_MAX_ENTRIES equ 32
+E820_ENTRY_SIZE equ 24
 
     ; BIOS does not guarantee these segment registers or the stack.
     cli
@@ -19,6 +23,7 @@ VIDEO_BOOT_INFO equ 0x0600
     mov si, MSG_BOOTING
     call print_string
 
+    call collect_e820_map
     call set_vbe_640x400
 
     call load_kernel
@@ -33,6 +38,41 @@ VIDEO_BOOT_INFO equ 0x0600
 ; 32bit_switch.s leaves NASM in [bits 32]. This routine runs before
 ; protected mode, so explicitly assemble it as 16-bit real-mode code.
 [bits 16]
+collect_e820_map:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov dword [E820_MAP_INFO], 0
+    mov dword [E820_MAP_INFO + 4], E820_ENTRY_SIZE
+    xor ebx, ebx
+.next:
+    mov di, [E820_MAP_INFO]
+    cmp di, E820_MAX_ENTRIES
+    jae .done
+    imul di, E820_ENTRY_SIZE
+    add di, E820_MAP_ENTRIES
+    mov dword [es:di + 20], 1
+    mov eax, 0xE820
+    mov edx, 0x534D4150
+    mov ecx, E820_ENTRY_SIZE
+    int 0x15
+    jc .done
+    cmp eax, 0x534D4150
+    jne .done
+    cmp ecx, 20
+    jb .done
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    inc dword [E820_MAP_INFO]
+    test ebx, ebx
+    jnz .next
+.done:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    ret
+
 set_vbe_640x400:
     mov byte [VIDEO_BOOT_INFO + 12], 0
 
