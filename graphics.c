@@ -1,6 +1,5 @@
 #include "graphics.h"
 #include "memory.h"
-#include "ports.h"
 
 static uint8_t *backbuffer;
 static volatile uint8_t *framebuffer;
@@ -73,22 +72,29 @@ int gfx_pixel_scale(void) {
 }
 
 void gfx_present(void) {
-    unsigned int timeout = 100000;
-    while (timeout-- && (port_byte_in(0x3DA) & 0x08)) { }
-    timeout = 100000;
-    while (timeout-- && !(port_byte_in(0x3DA) & 0x08)) { }
+    if (pixel_scale == 1) {
+        for (uint32_t y = 0; y < screen_height; ++y) {
+            volatile uint8_t *destination = framebuffer + y * framebuffer_pitch;
+            const uint8_t *source = backbuffer + y * screen_width;
+            size_t count = screen_width;
+            __asm__ volatile ("cld; rep movsb"
+                              : "+D"(destination), "+S"(source), "+c"(count)
+                              :
+                              : "memory");
+        }
+        return;
+    }
+
     for (uint32_t y = 0; y < screen_height; ++y) {
         const uint8_t *source = backbuffer + y * screen_width;
-        volatile uint8_t *top = framebuffer + y * pixel_scale * framebuffer_pitch;
+        volatile uint16_t *top =
+            (volatile uint16_t *)(framebuffer + y * 2 * framebuffer_pitch);
+        volatile uint16_t *bottom =
+            (volatile uint16_t *)((volatile uint8_t *)top + framebuffer_pitch);
         for (uint32_t x = 0; x < screen_width; ++x) {
-            uint32_t physical_x = x * pixel_scale;
-            uint8_t color = source[x];
-            for (uint32_t dy = 0; dy < pixel_scale; ++dy) {
-                volatile uint8_t *pixel = top + dy * framebuffer_pitch + physical_x;
-                for (uint32_t dx = 0; dx < pixel_scale; ++dx) {
-                    pixel[dx] = color;
-                }
-            }
+            uint16_t color = (uint16_t)(source[x] * 0x0101u);
+            top[x] = color;
+            bottom[x] = color;
         }
     }
 }
