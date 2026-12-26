@@ -1,9 +1,13 @@
 #include "graphics.h"
+#include "memory.h"
 #include "ports.h"
 
-static uint8_t backbuffer[GFX_FRAME_BYTES];
+static uint8_t *backbuffer;
 static volatile uint8_t *framebuffer;
 static uint16_t framebuffer_pitch;
+static uint16_t screen_width;
+static uint16_t screen_height;
+static uint8_t pixel_scale;
 
 /* Seven-row, five-pixel glyphs for A-Z and 0-9. Lowercase is uppercased. */
 static const uint8_t glyphs[36][7] = {
@@ -25,11 +29,29 @@ static const uint8_t glyphs[36][7] = {
 int gfx_init(void) {
     const volatile video_boot_info_t *video =
         (const volatile video_boot_info_t *)VIDEO_BOOT_INFO_ADDRESS;
-    if (!video->valid || video->width != VBE_WIDTH ||
-        video->height != VBE_HEIGHT || video->bits_per_pixel != 8 ||
-        video->pitch < VBE_WIDTH || video->framebuffer == 0) {
+    if (!video->valid || video->bits_per_pixel != 8 ||
+        video->framebuffer == 0) {
         return 0;
     }
+
+    if (video->width == 1024 && video->height == 768 &&
+        video->pitch >= 1024) {
+        screen_width = video->width;
+        screen_height = video->height;
+        pixel_scale = 1;
+    } else if (video->width == 640 && video->height == 400 &&
+               video->pitch >= 640) {
+        screen_width = 320;
+        screen_height = 200;
+        pixel_scale = 2;
+    } else {
+        return 0;
+    }
+
+    size_t buffer_size = (size_t)screen_width * screen_height;
+    size_t buffer_pages = (buffer_size + PAGE_SIZE - 1) / PAGE_SIZE;
+    backbuffer = (uint8_t *)page_alloc_contiguous(buffer_pages);
+    if (!backbuffer) return 0;
 
     framebuffer = (volatile uint8_t *)(uintptr_t)video->framebuffer;
     framebuffer_pitch = video->pitch;
@@ -38,43 +60,58 @@ int gfx_init(void) {
     return 1;
 }
 
+int gfx_width(void) {
+    return screen_width;
+}
+
+int gfx_height(void) {
+    return screen_height;
+}
+
+int gfx_pixel_scale(void) {
+    return pixel_scale;
+}
+
 void gfx_present(void) {
     unsigned int timeout = 100000;
     while (timeout-- && (port_byte_in(0x3DA) & 0x08)) { }
     timeout = 100000;
     while (timeout-- && !(port_byte_in(0x3DA) & 0x08)) { }
-    for (uint32_t y = 0; y < GFX_HEIGHT; ++y) {
-        for (uint32_t x = 0; x < GFX_WIDTH; ++x) {
-            uint8_t color = backbuffer[y * GFX_WIDTH + x];
-            uint32_t physical_y = y * GFX_SCALE;
-            uint32_t physical_x = x * GFX_SCALE;
-            volatile uint8_t *top =
-                framebuffer + physical_y * framebuffer_pitch + physical_x;
-            volatile uint8_t *bottom = top + framebuffer_pitch;
-            top[0] = color;
-            top[1] = color;
-            bottom[0] = color;
-            bottom[1] = color;
+    for (uint32_t y = 0; y < screen_height; ++y) {
+        const uint8_t *source = backbuffer + y * screen_width;
+        volatile uint8_t *top = framebuffer + y * pixel_scale * framebuffer_pitch;
+        for (uint32_t x = 0; x < screen_width; ++x) {
+            uint32_t physical_x = x * pixel_scale;
+            uint8_t color = source[x];
+            for (uint32_t dy = 0; dy < pixel_scale; ++dy) {
+                volatile uint8_t *pixel = top + dy * framebuffer_pitch + physical_x;
+                for (uint32_t dx = 0; dx < pixel_scale; ++dx) {
+                    pixel[dx] = color;
+                }
+            }
         }
     }
 }
 
 void gfx_clear(uint8_t color) {
-    for (int i = 0; i < GFX_FRAME_BYTES; ++i) backbuffer[i] = color;
+    if (!backbuffer) return;
+    for (int i = 0; i < screen_width * screen_height; ++i)
+        backbuffer[i] = color;
 }
 
 void gfx_put_pixel(int x, int y, uint8_t color) {
-    if (x >= 0 && x < GFX_WIDTH && y >= 0 && y < GFX_HEIGHT)
-        backbuffer[y * GFX_WIDTH + x] = color;
+    if (backbuffer && x >= 0 && x < screen_width &&
+        y >= 0 && y < screen_height)
+        backbuffer[y * screen_width + x] = color;
 }
 
 void gfx_fill_rect(int x, int y, int w, int h, uint8_t color) {
     if (w <= 0 || h <= 0) return;
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
-    int y1 = y + h > GFX_HEIGHT ? GFX_HEIGHT : y + h;
-    int x1 = x + w > GFX_WIDTH ? GFX_WIDTH : x + w;
+    int y1 = y + h > screen_height ? screen_height : y + h;
+    int x1 = x + w > screen_width ? screen_width : x + w;
     for (int py = y0; py < y1; ++py)
-        for (int px = x0; px < x1; ++px) backbuffer[py * GFX_WIDTH + px] = color;
+        for (int px = x0; px < x1; ++px) backbuffer[py * screen_width + px] = color;
 }
 
 void gfx_draw_rect(int x, int y, int w, int h, uint8_t border, uint8_t fill) {

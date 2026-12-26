@@ -24,7 +24,7 @@ E820_ENTRY_SIZE equ 24
     call print_string
 
     call collect_e820_map
-    call set_vbe_640x400
+    call set_vbe_mode
 
     call load_kernel
     call switch_to_pm
@@ -73,18 +73,20 @@ collect_e820_map:
     mov es, ax
     ret
 
-set_vbe_640x400:
+set_vbe_mode:
     mov byte [VIDEO_BOOT_INFO + 12], 0
+    mov word [VBE_SELECTED_MODE], 0x0105
+.try_mode:
 
     xor ax, ax
     mov ds, ax
     mov es, ax
     mov ax, 0x4F01
-    mov cx, 0x0100
+    mov cx, [VBE_SELECTED_MODE]
     mov di, VBE_MODE_INFO
     int 0x10
     cmp ax, 0x004F
-    jne .done
+    jne .fallback
 
     xor ax, ax
     mov ds, ax
@@ -92,37 +94,45 @@ set_vbe_640x400:
     mov ax, [VBE_MODE_INFO]
     and ax, 0x0091
     cmp ax, 0x0091
-    jne .done
-    cmp word [VBE_MODE_INFO + 18], 640
-    jne .done
-    cmp word [VBE_MODE_INFO + 20], 400
-    jne .done
+    jne .fallback
     cmp byte [VBE_MODE_INFO + 25], 8
-    jne .done
+    jne .fallback
     cmp byte [VBE_MODE_INFO + 27], 4
-    jne .done
-    cmp word [VBE_MODE_INFO + 16], 640
-    jb .done
+    jne .fallback
+    mov ax, [VBE_MODE_INFO + 16]
+    cmp ax, [VBE_MODE_INFO + 18]
+    jb .fallback
+    mov eax, [VBE_MODE_INFO + 40]
+    test eax, eax
+    jz .fallback
 
     mov ax, 0x4F02
-    mov bx, 0x4100
+    mov bx, [VBE_SELECTED_MODE]
+    or bx, 0x4000
     int 0x10
     cmp ax, 0x004F
-    jne .done
+    jne .fallback
 
     xor ax, ax
     mov ds, ax
     mov es, ax
-    mov ax, [VBE_MODE_INFO + 16]
-    mov [VIDEO_BOOT_INFO], ax
-    mov ax, [VBE_MODE_INFO + 18]
-    mov [VIDEO_BOOT_INFO + 2], ax
-    mov ax, [VBE_MODE_INFO + 20]
-    mov [VIDEO_BOOT_INFO + 4], ax
+    mov si, VBE_MODE_INFO + 16
+    mov di, VIDEO_BOOT_INFO
+    mov cx, 3
+    rep movsw
     mov word [VIDEO_BOOT_INFO + 6], 8
     mov eax, [VBE_MODE_INFO + 40]
     mov [VIDEO_BOOT_INFO + 8], eax
     mov byte [VIDEO_BOOT_INFO + 12], 1
+    jmp .done
+.fallback:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    cmp word [VBE_SELECTED_MODE], 0x0100
+    je .done
+    mov word [VBE_SELECTED_MODE], 0x0100
+    jmp .try_mode
 .done:
     xor ax, ax
     mov ds, ax
@@ -137,6 +147,7 @@ BEGIN_PM:
     jmp $
 
 BOOT_DRIVE    db 0
+VBE_SELECTED_MODE dw 0
 MSG_BOOTING   db "Booting Nitro...", 0xd, 0xa, 0
 
  times 510-($-$$) db 0
