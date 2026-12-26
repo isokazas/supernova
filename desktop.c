@@ -5,22 +5,27 @@
 #include "ports.h"
 #include "heap.h"
 #include "memory.h"
+#include "nitrofs.h"
 
 #define WINDOW_COUNT 4
 #define TASKBAR_H 16
 typedef enum { APP_FILES, APP_INFO, APP_CLOCK, APP_TERMINAL } app_id_t;
 typedef struct { int x,y,w,h; const char *title; uint8_t color; int visible; } window_t;
 static window_t windows[WINDOW_COUNT] = {
-    {8,26,250,142,"FILES",COLOR_LIGHT_RED,1},
+    {8,18,304,166,"FILES",COLOR_LIGHT_RED,1},
     {40,34,250,130,"SYSTEM INFO",COLOR_LIGHT_GREEN,1},
     {56,38,220,110,"CLOCK",COLOR_LIGHT_CYAN,0},
     {8,22,304,160,"TERMINAL",COLOR_LIGHT_BLUE,0}
 };
-static int z_order[WINDOW_COUNT]={0,1,2,3}, focused=APP_FILES;
+static int z_order[WINDOW_COUNT]={1,0,2,3}, focused=APP_FILES;
 static int cursor_x=GFX_WIDTH/2, cursor_y=GFX_HEIGHT/2;
 static int dragging,drag_dx,drag_dy,start_open;
 static uint8_t previous_buttons;
 static unsigned char last_clock_second=0xFF;
+static int file_create_mode;
+static char file_name[NITROFS_NAME_MAX + 1];
+static size_t file_name_length;
+static const char *file_status="CLICK NEW FILE";
 
 static int clamp(int v,int lo,int hi){return v<lo?lo:(v>hi?hi:v);}
 static int inside(int x,int y,int rx,int ry,int rw,int rh){return x>=rx&&x<rx+rw&&y>=ry&&y<ry+rh;}
@@ -40,17 +45,97 @@ static void draw_memory_stat(window_t*w,int y,const char*label,unsigned int valu
     gfx_draw_string(w->x+12,y,text,COLOR_WHITE,COLOR_BLACK);
 }
 
+static void draw_files(window_t *w) {
+    int button_x = w->x + 8;
+    int button_y = w->y + 20;
+    gfx_draw_rect(button_x, button_y, 68, 11, COLOR_WHITE, COLOR_LIGHT_RED);
+    gfx_draw_string(button_x + 3, button_y + 2,
+                    file_create_mode ? "CANCEL" : "NEW FILE",
+                    COLOR_WHITE, COLOR_LIGHT_RED);
+
+    if (file_create_mode) {
+        gfx_draw_string(w->x + 80, button_y + 2, "NAME:",
+                        COLOR_LIGHT_CYAN, COLOR_BLACK);
+        gfx_draw_string(w->x + 120, button_y + 2, file_name,
+                        COLOR_WHITE, COLOR_BLACK);
+        gfx_draw_string(w->x + 120 + (int)file_name_length * 8,
+                        button_y + 2, "_", COLOR_YELLOW, COLOR_BLACK);
+    } else {
+        char count[8];
+        size_t value = nitrofs_file_count();
+        char digits[4];
+        int used = 0, length = 0;
+        do {
+            digits[used++] = (char)('0' + value % 10);
+            value /= 10;
+        } while (value && used < (int)sizeof(digits));
+        while (used) count[length++] = digits[--used];
+        count[length++] = '/';
+        count[length++] = '0' + NITROFS_MAX_FILES / 10;
+        count[length++] = '0' + NITROFS_MAX_FILES % 10;
+        count[length] = '\0';
+        gfx_draw_string(w->x + 84, button_y + 2, count,
+                        COLOR_WHITE, COLOR_BLACK);
+        gfx_draw_string(w->x + 128, button_y + 2, file_status,
+                        COLOR_YELLOW, COLOR_BLACK);
+    }
+
+    size_t count = nitrofs_file_count();
+    if (!count) {
+        gfx_draw_string(w->x + 8, w->y + 34, "(empty)",
+                        COLOR_LIGHT_GRAY, COLOR_BLACK);
+        return;
+    }
+    for (size_t i = 0; i < count && i < NITROFS_MAX_FILES; ++i) {
+        char name[NITROFS_NAME_MAX + 1];
+        int result = nitrofs_get_file(i, name, sizeof(name), 0);
+        if (result != NITROFS_OK) {
+            gfx_draw_string(w->x + 8, w->y + 34 + (int)i * 8,
+                            nitrofs_result_string(result),
+                            COLOR_RED, COLOR_BLACK);
+            return;
+        }
+        gfx_draw_string(w->x + 8, w->y + 34 + (int)i * 8, name,
+                        COLOR_WHITE, COLOR_BLACK);
+    }
+}
+
+static int valid_file_name_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+}
+
+static void handle_file_key(const input_event_t *e) {
+    if (e->character == 27) {
+        file_create_mode = 0;
+        file_status = "CREATE CANCELLED";
+    } else if (e->key == KEY_BACKSPACE) {
+        if (file_name_length) file_name[--file_name_length] = '\0';
+    } else if (e->key == KEY_ENTER) {
+        if (!file_name_length) return;
+        int result = nitrofs_create(file_name, 0, 0);
+        file_create_mode = 0;
+        file_status = result == NITROFS_OK
+                          ? "FILE CREATED"
+                          : nitrofs_result_string(result);
+    } else if (e->character && valid_file_name_char(e->character) &&
+               file_name_length < NITROFS_NAME_MAX) {
+        file_name[file_name_length++] = e->character;
+        file_name[file_name_length] = '\0';
+    }
+}
+
 static void draw_cursor(void){for(int r=0;r<10;++r)for(int c=0;c<=r/2;++c)gfx_put_pixel(cursor_x+c,cursor_y+r,(r==9||c==0||c==r/2)?COLOR_BLACK:COLOR_WHITE);}
 static void draw_clock(window_t*w){unsigned char sb=rtc(0x0B),h=rtc(4),m=rtc(2),s=rtc(0);int pm=(h&0x80)!=0;h&=0x7f;if(!(sb&4)){h=bcd(h);m=bcd(m);s=bcd(s);}if(!(sb&2)){h=(unsigned char)(h%12);if(pm)h+=12;}last_clock_second=s;char t[9]={(char)('0'+h/10),(char)('0'+h%10),':',(char)('0'+m/10),(char)('0'+m%10),':',(char)('0'+s/10),(char)('0'+s%10),0};gfx_draw_string(w->x+70,w->y+42,t,COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+42,w->y+63,"QEMU CMOS CLOCK",COLOR_LIGHT_CYAN,COLOR_BLACK);}
 static void draw_window(int a){window_t*w=&windows[a];if(!w->visible)return;gfx_draw_rect(w->x,w->y,w->w,w->h,a==focused?COLOR_YELLOW:COLOR_WHITE,COLOR_DARK_GRAY);gfx_fill_rect(w->x+1,w->y+1,w->w-2,14,w->color);gfx_draw_string(w->x+6,w->y+4,w->title,COLOR_WHITE,w->color);gfx_fill_rect(w->x+w->w-12,w->y+3,8,9,COLOR_RED);gfx_draw_string(w->x+w->w-11,w->y+4,"X",COLOR_WHITE,COLOR_RED);gfx_fill_rect(w->x+3,w->y+18,w->w-6,w->h-21,COLOR_BLACK);
-    if(a==APP_FILES){gfx_draw_string(w->x+12,w->y+27,"IN MEMORY FILE DEMO",COLOR_YELLOW,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+45,"DESKTOP",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+60,"TERMINAL",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+75,"README TXT",COLOR_WHITE,COLOR_BLACK);}
+    if(a==APP_FILES)draw_files(w);
     else if(a==APP_INFO){gfx_draw_string(w->x+12,w->y+30,"NITRO OS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+45,"VBE 640 X 400",COLOR_LIGHT_CYAN,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+60,"TAB: FOCUS WINDOWS",COLOR_WHITE,COLOR_BLACK);gfx_draw_string(w->x+12,w->y+75,"ARROWS: MOVE POINTER",COLOR_WHITE,COLOR_BLACK);draw_memory_stat(w,w->y+90,"RAM FREE: ",(unsigned int)(page_count_free()/256)," MB");draw_memory_stat(w,w->y+105,"HEAP FREE: ",(unsigned int)(heap_free_bytes()/1024)," KB");}
     else if(a==APP_CLOCK)draw_clock(w);else terminal_gui_draw(w->x+6,w->y+20,48,17);
 }
 static void draw_menu(void){if(!start_open)return;gfx_draw_rect(4,92,102,88,COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,99,"OPEN APP",COLOR_YELLOW,COLOR_DARK_GRAY);gfx_draw_string(12,114,"FILES",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,128,"TERMINAL",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,142,"INFO",COLOR_WHITE,COLOR_DARK_GRAY);gfx_draw_string(12,156,"CLOCK",COLOR_WHITE,COLOR_DARK_GRAY);}
 static void render(void){gfx_clear(COLOR_BLUE);for(int y=20;y<GFX_HEIGHT-TASKBAR_H;y+=16)for(int x=(y/16)%2?8:16;x<GFX_WIDTH;x+=32)gfx_put_pixel(x,y,COLOR_LIGHT_BLUE);for(int i=0;i<WINDOW_COUNT;++i)draw_window(z_order[i]);gfx_fill_rect(0,GFX_HEIGHT-TASKBAR_H,GFX_WIDTH,TASKBAR_H,COLOR_DARK_GRAY);gfx_draw_rect(3,GFX_HEIGHT-14,44,12,COLOR_WHITE,COLOR_LIGHT_BLUE);gfx_draw_string(8,GFX_HEIGHT-11,"START",COLOR_WHITE,COLOR_LIGHT_BLUE);for(int i=0;i<WINDOW_COUNT;++i){int a=z_order[i];if(windows[a].visible){int bx=51+i*65;gfx_fill_rect(bx,GFX_HEIGHT-13,61,10,a==focused?COLOR_LIGHT_BLUE:COLOR_DARK_GRAY);gfx_draw_string(bx+2,GFX_HEIGHT-11,windows[a].title,COLOR_WHITE,a==focused?COLOR_LIGHT_BLUE:COLOR_DARK_GRAY);}}draw_menu();draw_cursor();gfx_present();}
-static void click(void){if(inside(cursor_x,cursor_y,3,GFX_HEIGHT-14,44,12)){start_open=!start_open;return;}if(start_open){if(inside(cursor_x,cursor_y,4,108,102,14))open_app(APP_FILES);else if(inside(cursor_x,cursor_y,4,122,102,14))open_app(APP_TERMINAL);else if(inside(cursor_x,cursor_y,4,136,102,14))open_app(APP_INFO);else if(inside(cursor_x,cursor_y,4,150,102,14))open_app(APP_CLOCK);else start_open=0;return;}for(int i=0;i<WINDOW_COUNT;++i){int a=z_order[i],bx=51+i*65;if(windows[a].visible&&inside(cursor_x,cursor_y,bx,GFX_HEIGHT-16,61,16)){front(a);return;}}for(int p=WINDOW_COUNT-1;p>=0;--p){int a=z_order[p];window_t*w=&windows[a];if(!w->visible||!inside(cursor_x,cursor_y,w->x,w->y,w->w,16))continue;front(a);if(cursor_x>=w->x+w->w-14){w->visible=0;focus_next();return;}dragging=1;drag_dx=cursor_x-w->x;drag_dy=cursor_y-w->y;return;}window_t*f=&windows[APP_FILES];if(f->visible&&inside(cursor_x,cursor_y,f->x+6,f->y+54,f->w-12,16))open_app(APP_TERMINAL);}
+static void click(void){if(inside(cursor_x,cursor_y,3,GFX_HEIGHT-14,44,12)){start_open=!start_open;return;}if(start_open){if(inside(cursor_x,cursor_y,4,108,102,14))open_app(APP_FILES);else if(inside(cursor_x,cursor_y,4,122,102,14))open_app(APP_TERMINAL);else if(inside(cursor_x,cursor_y,4,136,102,14))open_app(APP_INFO);else if(inside(cursor_x,cursor_y,4,150,102,14))open_app(APP_CLOCK);else start_open=0;return;}for(int i=0;i<WINDOW_COUNT;++i){int a=z_order[i],bx=51+i*65;if(windows[a].visible&&inside(cursor_x,cursor_y,bx,GFX_HEIGHT-16,61,16)){front(a);return;}}for(int p=WINDOW_COUNT-1;p>=0;--p){int a=z_order[p];window_t*w=&windows[a];if(!w->visible||!inside(cursor_x,cursor_y,w->x,w->y,w->w,w->h))continue;front(a);if(inside(cursor_x,cursor_y,w->x,w->y,w->w,16)){if(cursor_x>=w->x+w->w-14){w->visible=0;if(a==APP_FILES)file_create_mode=0;focus_next();return;}dragging=1;drag_dx=cursor_x-w->x;drag_dy=cursor_y-w->y;return;}if(a==APP_FILES&&inside(cursor_x,cursor_y,w->x+8,w->y+20,68,11)){if(file_create_mode){file_create_mode=0;file_status="CREATE CANCELLED";}else{file_create_mode=1;file_name_length=0;file_name[0]='\0';file_status="";}return;}return;}}
 static void mouse(const input_event_t*e){cursor_x=clamp(cursor_x+e->mouse_dx,0,GFX_WIDTH-1);cursor_y=clamp(cursor_y+e->mouse_dy,0,GFX_HEIGHT-1);int down=(e->mouse_buttons&1)!=0;if(down&&!(previous_buttons&1))click();if(!down)dragging=0;if(dragging&&down){window_t*w=&windows[focused];w->x=clamp(cursor_x-drag_dx,0,GFX_WIDTH-w->w);w->y=clamp(cursor_y-drag_dy,18,GFX_HEIGHT-TASKBAR_H-w->h);}previous_buttons=e->mouse_buttons;}
-static void key(const input_event_t*e){if(e->key==KEY_TAB){focus_next();return;}if(e->key==KEY_UP){cursor_y=clamp(cursor_y-4,0,GFX_HEIGHT-1);return;}if(e->key==KEY_DOWN){cursor_y=clamp(cursor_y+4,0,GFX_HEIGHT-1);return;}if(e->key==KEY_LEFT){cursor_x=clamp(cursor_x-4,0,GFX_WIDTH-1);return;}if(e->key==KEY_RIGHT){cursor_x=clamp(cursor_x+4,0,GFX_WIDTH-1);return;}if(e->key==KEY_CLOSE){windows[focused].visible=0;focus_next();return;}if(focused!=APP_TERMINAL)return;if(e->key==KEY_BACKSPACE)terminal_gui_input('\b');else if(e->key==KEY_ENTER)terminal_gui_input('\n');else if(e->character)terminal_gui_input(e->character);}
-void desktop_init(void){focused=APP_FILES;start_open=dragging=0;previous_buttons=0;cursor_x=GFX_WIDTH/2;cursor_y=GFX_HEIGHT/2;terminal_gui_init();input_init();render();}
+static void key(const input_event_t*e){if(focused==APP_FILES&&file_create_mode){handle_file_key(e);return;}if(e->key==KEY_TAB){focus_next();return;}if(e->key==KEY_UP){cursor_y=clamp(cursor_y-4,0,GFX_HEIGHT-1);return;}if(e->key==KEY_DOWN){cursor_y=clamp(cursor_y+4,0,GFX_HEIGHT-1);return;}if(e->key==KEY_LEFT){cursor_x=clamp(cursor_x-4,0,GFX_WIDTH-1);return;}if(e->key==KEY_RIGHT){cursor_x=clamp(cursor_x+4,0,GFX_WIDTH-1);return;}if(e->key==KEY_CLOSE){windows[focused].visible=0;focus_next();return;}if(focused!=APP_TERMINAL)return;if(e->key==KEY_BACKSPACE)terminal_gui_input('\b');else if(e->key==KEY_ENTER)terminal_gui_input('\n');else if(e->character)terminal_gui_input(e->character);}
+void desktop_init(void){focused=APP_FILES;start_open=dragging=0;previous_buttons=0;file_create_mode=0;file_name_length=0;file_name[0]='\0';file_status="CLICK NEW FILE";cursor_x=GFX_WIDTH/2;cursor_y=GFX_HEIGHT/2;terminal_gui_init();input_init();render();}
 void desktop_run(void){input_event_t e;for(;;){int changed=0;if(input_poll(&e)){if(e.type==INPUT_MOUSE)mouse(&e);else if(e.type==INPUT_KEY)key(&e);changed=1;}if(windows[APP_CLOCK].visible&&rtc(0)!=last_clock_second)changed=1;if(changed)render();}}
